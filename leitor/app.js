@@ -1257,7 +1257,7 @@ function imagensNoDoc(d, pct) {
   if (!imgs.length) return;
   // devolve o estilo que o próprio livro deu à imagem
   const limpar = el => { if ('mrbImg' in el.dataset) { const o = el.dataset.mrbImg; if (o) el.setAttribute('style', o); else el.removeAttribute('style'); delete el.dataset.mrbImg; } };
-  imgs.forEach(limpar);
+  d.querySelectorAll('[data-mrb-img]').forEach(limpar);
   const k = Math.min(1, (pct || 100) / 100);
   // tamanho de cada imagem como o livro desenha com a letra em 100% (o tamanho da letra fica no html e no body)
   let base;
@@ -1269,13 +1269,22 @@ function imagensNoDoc(d, pct) {
   } else base = imgs.map(el => { const r = el.getBoundingClientRect(); return [r.width, r.height]; });
   const win = d.defaultView;
   const altPagina = ($('#epub-view') && $('#epub-view').clientHeight) || (win && win.innerHeight) || 800;
-  const mudar = [], flutuantes = [];
+  const mudar = [], flutuantes = [], caixas = new Map();
   imgs.forEach((el, i) => {
     const [w, h] = base[i]; if (!w || !h) return;
     const agora = el.getBoundingClientRect();
     let W = w * k, H = h * k;
     const cs = win.getComputedStyle(el);
-    if (cs.float === 'left' || cs.float === 'right') {
+    // a capitular pode flutuar sozinha ou dentro de uma caixa só dela (ex.: <span class="cap2" style="float:left; width:45%"><img></span>)
+    let caixa = null;
+    if (cs.float !== 'left' && cs.float !== 'right') {
+      for (let a = el.parentElement, n = 0; a && n < 3 && a !== d.body; a = a.parentElement, n++) {
+        const acs = win.getComputedStyle(a);
+        if (acs.float === 'left' || acs.float === 'right') { if (!(a.textContent || '').trim() && a.querySelectorAll('img, svg').length === 1) caixa = a; break; }
+        if (/^(p|li|blockquote|section|body)$/i.test(a.tagName)) break;
+      }
+    }
+    if (cs.float === 'left' || cs.float === 'right' || caixa) {
       // linha do parágrafo ao lado (se a imagem está sozinha num bloco, vale o parágrafo seguinte)
       let bloco = el.parentElement && el.parentElement.closest('p,li,blockquote,dd,div,section,body');
       if (bloco && (bloco.textContent || '').trim().length < 3) { const prox = bloco.nextElementSibling; if (prox) bloco = prox; }
@@ -1284,7 +1293,8 @@ function imagensNoDoc(d, pct) {
       const colW = bloco ? bloco.getBoundingClientRect().width : W * 3;
       const s = Math.min(1, (lh * 8.2) / H, (altPagina * 0.45) / H, (colW * 0.48) / W);
       W *= s; H *= s;
-      flutuantes.push({ el, bloco, lh });
+      flutuantes.push({ el, bloco, lh, caixa });
+      if (caixa) caixas.set(el, caixa);
     }
     if (Math.abs(W - agora.width) < 0.6 && Math.abs(H - agora.height) < 0.6) return;   // já está do tamanho certo
     mudar.push([el, W, H]);
@@ -1295,6 +1305,13 @@ function imagensNoDoc(d, pct) {
     el.style.setProperty('height', H.toFixed(1) + 'px', 'important');
     el.style.setProperty('max-width', '100%', 'important');
     el.style.setProperty('object-fit', 'contain', 'important');
+    // a caixa em volta da capitular fica do tamanho da imagem (senão ela continua com a largura que o livro deu)
+    const cx = caixas.get(el);
+    if (cx) {
+      if (!('mrbImg' in cx.dataset)) cx.dataset.mrbImg = cx.getAttribute('style') || '';
+      cx.style.setProperty('width', W.toFixed(1) + 'px', 'important');
+      cx.style.setProperty('max-height', 'none', 'important');
+    }
   };
   for (const [el, W, H] of mudar) fixar(el, W, H);
   // páginas viradas: se a capitular não coube no pé da coluna (foi parar longe do seu parágrafo), diminui até caber
