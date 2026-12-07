@@ -1350,7 +1350,7 @@ function capitulosDoSumario(toc) {
   const porIndice = new Map();
   const andar = itens => (itens || []).forEach(it => {
     try {
-      const sec = epub.book.spine.get(String(it.href || '').split('#')[0]);
+      const sec = secaoDoHref(epub.book, it.href);
       const rotulo = (it.label || '').replace(/\s+/g, ' ').trim();
       if (sec && rotulo && !porIndice.has(sec.index)) porIndice.set(sec.index, rotulo);
     } catch (e) {}

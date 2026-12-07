@@ -1444,6 +1444,25 @@ $('#bt-bib-mais').onclick = () => {
 };
 setTimeout(() => { if (API.atualizacao && dados.prefs.atualizarAuto !== 0) atualiza.verificar(false); }, 25000);
 
+/* acha o capítulo (seção da espinha) para onde um item do sumário aponta.
+   Muitos livros têm o sumário numa subpasta e escrevem "../Text/cap01.xhtml", "Text%20/cap 01.xhtml" etc.:
+   o epub.js só reconhece o caminho exato, então aqui também se compara pelo fim do caminho e pelo nome do arquivo. */
+function secaoDoHref(book, href) {
+  const h = String(href || '').split('#')[0];
+  if (!book || !h) return null;
+  try { const s = book.spine.get(h); if (s) return s; } catch (e) {}
+  const limpa = x => { let t = String(x || ''); try { t = decodeURIComponent(t); } catch (e) {} return t.replace(/\\/g, '/').replace(/^(\.\.?\/)+/, '').replace(/^\/+/, '').toLowerCase(); };
+  const alvo = limpa(h), nome = alvo.split('/').pop();
+  const itens = book.spine.spineItems || [];
+  let s = itens.find(it => { const a = limpa(it.href); return a === alvo || a.endsWith('/' + alvo) || alvo.endsWith('/' + a); });
+  if (!s) { const mesmos = itens.filter(it => limpa(it.href).split('/').pop() === nome); if (mesmos.length === 1) s = mesmos[0]; }
+  return s || null;
+}
+// endereço que o epub.js entende para ir até o item (mantém a âncora "#...")
+function destinoDoHref(book, href) {
+  const sec = secaoDoHref(book, href), ancora = String(href || '').includes('#') ? '#' + String(href).split('#').slice(1).join('#') : '';
+  return sec ? sec.href + ancora : href;
+}
 /* ================= capítulos: onde estou, sumário rápido e quanto falta do capítulo =================
    Um sumário só para EPUB e PDF: itens { rotulo, nivel, indice (EPUB: posição na espinha) | pagina (PDF), ir() }.
    - botão na barra de cima com o nome do capítulo e quanto falta dele (clique = sumário rápido; tecla S)
@@ -1464,9 +1483,10 @@ function sumarioDoEPUB(toc) {
   const itens = [];
   const andar = (lista, nivel) => (lista || []).forEach(it => {
     let indice = null;
-    try { const sec = meu.book.spine.get(String(it.href || '').split('#')[0]); if (sec) indice = sec.index; } catch (e) {}
+    const sec = secaoDoHref(meu.book, it.href); if (sec) indice = sec.index;
     const rotulo = (it.label || '').replace(/\s+/g, ' ').trim();
-    if (rotulo) itens.push({ rotulo, nivel, indice, ir: () => meu.rend.display(it.href) });
+    const destino = destinoDoHref(meu.book, it.href);
+    if (rotulo) itens.push({ rotulo, nivel, indice, href: it.href, ir: () => meu.rend.display(destino) });
     if (it.subitems && it.subitems.length) andar(it.subitems, nivel + 1);
   });
   andar(toc, 1);
@@ -1496,6 +1516,7 @@ function locEspinha() {
 }
 function paginaDoItem(it) {
   if (it.pagina) return it.pagina;
+  if (it.pagExata) return it.pagExata;
   if (it.indice == null) return null;
   const le = locEspinha(); if (!le || !le.length) return null;
   const k = le.findIndex(s => s >= it.indice);
@@ -1508,6 +1529,12 @@ function itemAtual(pag, loc) {
   let r = -1;
   if (sumario.tipo === 'pdf') { for (let i = 0; i < its.length; i++) if (its[i].pagina && its[i].pagina <= pag && (r < 0 || its[i].pagina >= its[r].pagina)) r = i; return r; }
   const l = loc || (epub && epub.rend.currentLocation());
+  // com as páginas calculadas: o último capítulo que começa até a página atual
+  if (epub && epub.locaisProntos && pag) {
+    let rp = -1, mp = 0;
+    for (let i = 0; i < its.length; i++) { const p = paginaDoItem(its[i]); if (p && p <= pag && p > mp) { rp = i; mp = p; } }
+    if (rp >= 0) return rp;
+  }
   const idx = l && l.start ? l.start.index : null; if (idx == null) return -1;
   // o último item que começa até aqui; se vários começam no mesmo arquivo, vale o primeiro deles
   let melhor = -1;
@@ -1538,13 +1565,16 @@ function atualizarCapitulo(pag, loc) {
       else falta = `faltam ${Math.max(1, pct)}% do capítulo · ${resto - 1} pág.`;
     }
   }
-  $('#cap-nome').textContent = it ? it.rotulo : 'Início';
+  // sumário só com números ("1", "2"…): no botão fica "Capítulo 1"
+  const nomeCap = it ? (/^\d{1,4}$/.test(it.rotulo) ? 'Capítulo ' + it.rotulo : it.rotulo) : null;
+  const algumLigado = sumario.itens.some(x => x.indice != null || x.pagina);
+  $('#cap-nome').textContent = nomeCap || (algumLigado ? 'Início' : 'Capítulos');
   $('#cap-falta').textContent = falta;
-  $('#bt-capitulo').title = (it ? it.rotulo + (falta ? ' · ' + falta : '') + '\n' : '') + 'Capítulos: veja onde você está e pule para outro (S)';
-  if (epub) { const rc = $('#rod-cap'); rc.textContent = it ? it.rotulo : capituloEPUB(loc); if (falta) { const s = document.createElement('span'); s.className = 'cap-falta-rod'; s.textContent = ' · ' + falta; rc.appendChild(s); } }
+  $('#bt-capitulo').title = (it ? nomeCap + (falta ? ' · ' + falta : '') + '\n' : '') + 'Capítulos: veja onde você está e pule para outro (S)';
+  if (epub) { const rc = $('#rod-cap'); rc.textContent = it ? nomeCap : capituloEPUB(loc); if (falta) { const s = document.createElement('span'); s.className = 'cap-falta-rod'; s.textContent = ' · ' + falta; rc.appendChild(s); } }
   desenharMarcasCapitulos();
   // as páginas de cada capítulo só existem depois que o livro termina de ser medido
-  if (epub && epub.locaisProntos && !sumario.comPaginas) { sumario.comPaginas = true; desenharSumarioPainel(); }
+  if (epub && epub.locaisProntos && !sumario.comPaginas) { sumario.comPaginas = true; desenharSumarioPainel(); refinarSumarioEPUB(); }
   if (!$('#pop-sumario').hidden) marcarAtualNoPop();
   marcarAtualNoPainel();
 }
@@ -1628,7 +1658,7 @@ function marcarAtualNoPop() {
     b.classList.toggle('lido', !on && at >= 0 && (p && pAt ? p < pAt : i < at));
   });
   const it = sumario.itens[at];
-  $('#ps-onde').textContent = it ? 'Você está em: ' + it.rotulo + ($('#cap-falta').textContent ? ' · ' + $('#cap-falta').textContent : '') : '';
+  $('#ps-onde').textContent = it ? 'Você está em: ' + (/^\d{1,4}$/.test(it.rotulo) ? 'Capítulo ' + it.rotulo : it.rotulo) + ($('#cap-falta').textContent ? ' · ' + $('#cap-falta').textContent : '') : '';
 }
 $('#bt-capitulo').onclick = () => popSumario();
 $('#rod-cap').addEventListener('click', () => popSumario(true));
@@ -1938,7 +1968,8 @@ function capAtualLado() {
   if (lado.tipo === 'pdf') { const n = pagLadoPDF(); let r = -1; lado.toc.forEach((it, i) => { if (it.pagina <= n) r = i; }); return r; }
   const l = lado.rend && lado.rend.currentLocation(); if (!l || !l.start) return -1;
   let r = -1;
-  lado.toc.forEach((it, i) => { try { const sec = lado.book.spine.get(String(it.href).split('#')[0]); if (sec && sec.index <= l.start.index && (r < 0 || sec.index > lado.book.spine.get(String(lado.toc[r].href).split('#')[0]).index)) r = i; } catch (e) {} });
+  let ri = -1;
+  lado.toc.forEach((it, i) => { const sec = secaoDoHref(lado.book, it.href); if (sec && sec.index <= l.start.index && (r < 0 || sec.index > ri)) { r = i; ri = sec.index; } });
   return r;
 }
 function rodapeLado(l) {
@@ -1978,7 +2009,7 @@ function acompanharLado(forcar) {
 }
 function irCapLado(i) {
   const it = lado.toc[i]; if (!it) return;
-  if (lado.tipo === 'pdf') irPagLado(it.pagina); else lado.rend.display(it.href).catch(() => {});
+  if (lado.tipo === 'pdf') irPagLado(it.pagina); else lado.rend.display(destinoDoHref(lado.book, it.href)).catch(() => {});
 }
 function ladoTema() { if (lado.rend) lado.rend.getContents().forEach(c => temaNoDoc(c.document)); }
 function limparLado() {
@@ -2008,3 +2039,30 @@ const fonteLado = d => {
 };
 $('#lado-mais').onclick = () => fonteLado(1);
 $('#lado-menos').onclick = () => fonteLado(-1);
+
+/* EPUB: vários capítulos no mesmo arquivo ("livro.xhtml#cap3"): acha a página exata de cada um pela âncora */
+async function refinarSumarioEPUB() {
+  const meu = epub, itens = sumario.itens;
+  if (!meu || !meu.locaisProntos || !itens.length) return;
+  const porSecao = new Map();
+  for (const it of itens) if (it.indice != null) porSecao.set(it.indice, (porSecao.get(it.indice) || 0) + 1);
+  const docs = new Map();
+  let mudou = false;
+  for (const it of itens) {
+    const ancora = String(it.href || '').split('#')[1];
+    if (!ancora || it.indice == null || porSecao.get(it.indice) < 2) continue;
+    try {
+      const sec = meu.book.spine.get(it.indice);
+      let doc = docs.get(sec.index);
+      if (!doc) { const h = await meu.book.load(sec.url); doc = typeof h === 'string' ? new DOMParser().parseFromString(h, 'application/xhtml+xml') : h; docs.set(sec.index, doc); }
+      if (epub !== meu || sumario.itens !== itens) return;
+      let id = ancora; try { id = decodeURIComponent(ancora); } catch (e) {}
+      const el = doc.getElementById(id) || doc.querySelector(`[name="${CSS.escape(id)}"]`);
+      if (!el) continue;
+      const cfi = sec.cfiFromElement(el);
+      const loc = meu.book.locations.locationFromCfi(cfi);
+      if (loc >= 0) { it.pagExata = loc + 1; mudou = true; }
+    } catch (e) {}
+  }
+  if (mudou && epub === meu && sumario.itens === itens) { sumario.marcas = ''; desenharSumarioPainel(); atualizarCapitulo(); }
+}
