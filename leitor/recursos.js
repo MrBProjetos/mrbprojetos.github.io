@@ -118,10 +118,13 @@ function aoFecharLivro() {
   popLayout(false);
   historicoLinks.length = 0; atualizarVoltar();
   $('#rod-resta').hidden = true;
+  popSumario(false); sumarioDefinir([], null);
   document.body.classList.remove('lendo-pdf', 'lendo-epub');
 }
 function aoMudarPosicao(pag, loc) {
   atualizarBotaoMarcador();
+  atualizarCapitulo(pag, loc);
+  if (lado.aberto) acompanharLado(false);
   if (pag) est.pagina(pag);
   tempoRestante(pag, loc);
 }
@@ -448,6 +451,7 @@ async function previaPDF(dest, x, y) {
 /* EPUB: links internos (notas de rodapé) guardam o "voltar" e mostram a nota ao passar o mouse */
 function ganchosEPUB(contents) {
   const doc = contents.document, win = contents.window;
+  doc.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) { e.preventDefault(); irCapitulo(e.key === 'ArrowRight' ? 1 : -1); } });
   const ehInterno = a => { const h = a.getAttribute('href') || ''; return h && !/^[a-z][a-z0-9+.-]*:/i.test(h); };
   doc.addEventListener('click', e => {
     const a = e.target.closest && e.target.closest('a[href]');
@@ -778,10 +782,16 @@ function menuMaisOpcoes() {
     itens.push({ rotulo: 'Margens, linhas e alinhamento…', acao: () => popLayout(true) },
       { rotulo: epub.rolagem ? 'Virar páginas (em vez de rolar)' : 'Rolar o texto (em vez de virar páginas)', acao: () => mudarLayout('rolagem', epub.rolagem ? '0' : '1') }, '-');
   }
+  itens.push({ secao: 'Navegar' },
+    { rotulo: 'Folhear páginas (F)', acao: () => folhear() },
+    { rotulo: 'Capítulos (S)', desativado: !sumario.itens.length, acao: () => popSumario(true) },
+    { rotulo: lado.aberto ? 'Fechar o livro ao lado' : 'Abrir outro livro ao lado…', desativado: !lado.aberto && innerWidth < 900, acao: () => (lado.aberto ? fecharLado() : escolherLado()) },
+    '-');
   itens.push({ secao: 'Este arquivo' },
     { rotulo: 'Ficha (autor, ano, DOI)…', acao: () => editarFicha(reg) },
     { rotulo: 'Etiquetas…', acao: () => editarEtiquetas(reg) },
     { rotulo: 'Exportar anotações…', acao: () => menuExportar($('#bt-mais-opcoes')) },
+
     { rotulo: voz.ativa ? 'Parar a leitura em voz alta' : 'Ler em voz alta a partir daqui', desativado: !('speechSynthesis' in window), acao: () => (voz.ativa ? voz.parar() : voz.iniciar()) },
     '-', { secao: 'Citação' },
     { rotulo: 'Estilo ABNT — (SILVA, 2021, p. 4)', ativo: estiloCitacao() === 'abnt', acao: () => { dados.prefs.citacao = 'abnt'; gravar(); } },
@@ -874,7 +884,7 @@ function abrirTela(titulo, acoes) {
   $('#tela').hidden = false;
   return $('#tela-corpo');
 }
-function fecharTela() { $('#tela').hidden = true; $('#tela-corpo').replaceChildren(); $('#tela-acoes').replaceChildren(); }
+function fecharTela() { if (typeof folha !== 'undefined') { folha.gen++; if (folha.obs) { folha.obs.disconnect(); folha.obs = null; } folha.fila = []; } $('#tela-corpo').classList.remove('folhear-corpo'); $('#tela-corpo').onclick = null; $('#tela').hidden = true; $('#tela-corpo').replaceChildren(); $('#tela-acoes').replaceChildren(); }
 $('#tela-fechar').onclick = fecharTela;
 $('#tela').addEventListener('mousedown', e => { if (e.target === $('#tela')) fecharTela(); });
 
@@ -1433,3 +1443,568 @@ $('#bt-bib-mais').onclick = () => {
   abrirMenu($('#bt-bib-mais'), itens);
 };
 setTimeout(() => { if (API.atualizacao && dados.prefs.atualizarAuto !== 0) atualiza.verificar(false); }, 25000);
+
+/* ================= capítulos: onde estou, sumário rápido e quanto falta do capítulo =================
+   Um sumário só para EPUB e PDF: itens { rotulo, nivel, indice (EPUB: posição na espinha) | pagina (PDF), ir() }.
+   - botão na barra de cima com o nome do capítulo e quanto falta dele (clique = sumário rápido; tecla S)
+   - rodapé do EPUB: "Capítulo · faltam 40% do capítulo"
+   - marquinhas dos capítulos na barra de andamento
+   - pular pelo sumário guarda o "voltar" (Alt+←), como os links */
+const sumario = { itens: [], tipo: null, atual: -1, marcas: '' };
+const normalizarBusca = t => String(t || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ');
+function sumarioDefinir(itens, tipo) {
+  sumario.itens = itens || []; sumario.tipo = tipo; sumario.atual = -1; sumario.marcas = ''; sumario.comPaginas = !!pdf;
+  desenharSumarioPainel();
+  $('#bt-capitulo').hidden = !sumario.itens.length;
+  if (!sumario.itens.length) { $('#cap-nome').textContent = ''; $('#cap-falta').textContent = ''; $('#progresso .trilho').querySelectorAll('.marca-cap').forEach(x => x.remove()); }
+  else atualizarCapitulo();
+}
+function sumarioDoEPUB(toc) {
+  const meu = epub; if (!meu) return;
+  const itens = [];
+  const andar = (lista, nivel) => (lista || []).forEach(it => {
+    let indice = null;
+    try { const sec = meu.book.spine.get(String(it.href || '').split('#')[0]); if (sec) indice = sec.index; } catch (e) {}
+    const rotulo = (it.label || '').replace(/\s+/g, ' ').trim();
+    if (rotulo) itens.push({ rotulo, nivel, indice, ir: () => meu.rend.display(it.href) });
+    if (it.subitems && it.subitems.length) andar(it.subitems, nivel + 1);
+  });
+  andar(toc, 1);
+  sumarioDefinir(itens, 'epub');
+}
+async function sumarioDoPDF(meu, out) {
+  if (!out || !out.length) { sumarioDefinir([], 'pdf'); return; }
+  const itens = [];
+  const andar = async (lista, nivel) => {
+    for (const it of lista) {
+      let pagina = null;
+      try { let d = it.dest; if (typeof d === 'string') d = await meu.doc.getDestination(d); if (Array.isArray(d) && d[0] != null) pagina = (typeof d[0] === 'object' ? await meu.doc.getPageIndex(d[0]) : d[0]) + 1; } catch (e) {}
+      const rotulo = String(it.title || '').replace(/\s+/g, ' ').trim();
+      if (rotulo) itens.push({ rotulo, nivel, pagina, ir: () => { if (pagina) irPaginaPDF(pagina, true); else seguirDestinoPDF(it.dest); } });
+      if (it.items && it.items.length && nivel < 4) await andar(it.items, nivel + 1);
+      if (pdf !== meu) return;
+    }
+  };
+  await andar(out, 1);
+  if (pdf === meu) sumarioDefinir(itens, 'pdf');
+}
+// página (1, 2, 3…) onde cada item começa: PDF = página; EPUB = posição calculada do livro (quando já estiver pronta)
+function locEspinha() {
+  if (!epub || !epub.locaisProntos) return null;
+  if (!epub.locEspinha || !epub.locEspinha.length) { try { epub.locEspinha = epub.book.locations._locations.map(c => new ePub.CFI(c).spinePos); } catch (e) { epub.locEspinha = []; } }
+  return epub.locEspinha;
+}
+function paginaDoItem(it) {
+  if (it.pagina) return it.pagina;
+  if (it.indice == null) return null;
+  const le = locEspinha(); if (!le || !le.length) return null;
+  const k = le.findIndex(s => s >= it.indice);
+  return k < 0 ? null : k + 1;
+}
+function totalPaginas() { return pdf ? pdf.doc.numPages : (epub && epub.locaisProntos ? epub.book.locations.length() : 0); }
+// qual item do sumário está na tela agora
+function itemAtual(pag, loc) {
+  const its = sumario.itens; if (!its.length) return -1;
+  let r = -1;
+  if (sumario.tipo === 'pdf') { for (let i = 0; i < its.length; i++) if (its[i].pagina && its[i].pagina <= pag && (r < 0 || its[i].pagina >= its[r].pagina)) r = i; return r; }
+  const l = loc || (epub && epub.rend.currentLocation());
+  const idx = l && l.start ? l.start.index : null; if (idx == null) return -1;
+  // o último item que começa até aqui; se vários começam no mesmo arquivo, vale o primeiro deles
+  let melhor = -1;
+  for (let i = 0; i < its.length; i++) if (its[i].indice != null && its[i].indice <= idx && (melhor < 0 || its[i].indice > its[melhor].indice)) melhor = i;
+  return melhor;
+}
+// onde o capítulo atual termina: o próximo item que começa depois dele
+function fimDoItem(i) {
+  const its = sumario.itens, ini = paginaDoItem(its[i]), tot = totalPaginas();
+  let fim = tot + 1;
+  // termina no próximo item do mesmo nível ou de nível acima (uma subseção não encerra o capítulo)
+  for (let j = 0; j < its.length; j++) { if (its[j].nivel > its[i].nivel) continue; const p = paginaDoItem(its[j]); if (p && ini && p > ini && p < fim) fim = p; }
+  return { ini, fim };
+}
+function atualizarCapitulo(pag, loc) {
+  if (!sumario.itens.length || !atual) return;
+  if (!pag) pag = pdf ? paginaAtualPDF() : (+$('#in-pagina').value || 0);
+  const i = itemAtual(pag, loc);
+  sumario.atual = i;
+  const it = sumario.itens[i];
+  let falta = '';
+  if (it && pag) {
+    const { ini, fim } = fimDoItem(i);
+    if (ini && fim > ini) {
+      const resto = Math.max(0, fim - pag), pct = Math.round(100 * resto / (fim - ini));
+      if (resto <= 1) falta = 'última página do capítulo';
+      else if (pct >= 100) falta = `começo do capítulo · ${resto} pág.`;
+      else falta = `faltam ${Math.max(1, pct)}% do capítulo · ${resto - 1} pág.`;
+    }
+  }
+  $('#cap-nome').textContent = it ? it.rotulo : 'Início';
+  $('#cap-falta').textContent = falta;
+  $('#bt-capitulo').title = (it ? it.rotulo + (falta ? ' · ' + falta : '') + '\n' : '') + 'Capítulos: veja onde você está e pule para outro (S)';
+  if (epub) { const rc = $('#rod-cap'); rc.textContent = it ? it.rotulo : capituloEPUB(loc); if (falta) { const s = document.createElement('span'); s.className = 'cap-falta-rod'; s.textContent = ' · ' + falta; rc.appendChild(s); } }
+  desenharMarcasCapitulos();
+  // as páginas de cada capítulo só existem depois que o livro termina de ser medido
+  if (epub && epub.locaisProntos && !sumario.comPaginas) { sumario.comPaginas = true; desenharSumarioPainel(); }
+  if (!$('#pop-sumario').hidden) marcarAtualNoPop();
+  marcarAtualNoPainel();
+}
+// marquinhas no começo de cada capítulo de 1º nível, na barra de andamento
+function desenharMarcasCapitulos() {
+  const tot = totalPaginas(), trilho = $('#progresso .trilho');
+  const nivelMax = nivelCapitulos();
+  const pags = tot > 1 ? [...new Set(sumario.itens.filter(x => x.nivel <= nivelMax).map(paginaDoItem).filter(p => p && p > 1 && p <= tot))] : [];
+  const chave = tot + ':' + pags.join(',');
+  if (chave === sumario.marcas) return;
+  sumario.marcas = chave;
+  trilho.querySelectorAll('.marca-cap').forEach(x => x.remove());
+  if (pags.length > 400) return;
+  for (const p of pags) { const m = document.createElement('i'); m.className = 'marca-cap'; m.style.left = ((p - 1) / (tot - 1)) * 100 + '%'; trilho.appendChild(m); }
+}
+function irItemSumario(it) {
+  if (!it) return;
+  // guarda o ponto atual para o "Voltar" (Alt+←)
+  if (pdf) historicoLinks.push({ tipo: 'pdf', pagina: paginaAtualPDF(), topo: $('#pdf-scroll').scrollTop, escala: pdf.escala });
+  else if (epub) { const l = epub.rend.currentLocation(); if (l && l.start) historicoLinks.push({ tipo: 'epub', cfi: l.start.cfi, pag: $('#in-pagina').value || '' }); }
+  if (historicoLinks.length > 50) historicoLinks.shift();
+  atualizarVoltar();
+  Promise.resolve(it.ir()).catch(() => {});
+}
+function linhaSumario(it, i, cls) {
+  const b = document.createElement('button');
+  b.className = cls + ' n' + Math.min(it.nivel, 3); b.dataset.i = i; b.setAttribute('role', 'listitem');
+  const t = document.createElement('span'); t.className = 'si-txt'; t.textContent = it.rotulo; b.appendChild(t);
+  const p = paginaDoItem(it); if (p) { const n = document.createElement('span'); n.className = 'si-pag'; n.textContent = p; b.appendChild(n); }
+  b.addEventListener('click', () => { irItemSumario(it); if (cls === 'ps-item') popSumario(false); else if (ehMovel()) painel(false); });
+  return b;
+}
+function desenharSumarioPainel() {
+  const box = $('#lista-sumario'); box.replaceChildren();
+  if (!sumario.itens.length) { if (atual) box.innerHTML = `<p class="vazio">${pdf ? 'Este PDF' : 'Este livro'} não tem sumário.</p>`; return; }
+  const frag = document.createDocumentFragment();
+  sumario.itens.forEach((it, i) => frag.appendChild(linhaSumario(it, i, 'sum-item')));
+  box.appendChild(frag);
+  marcarAtualNoPainel();
+}
+function marcarAtualNoPainel() {
+  $('#lista-sumario').querySelectorAll('.sum-item').forEach(b => { const on = +b.dataset.i === sumario.atual; b.classList.toggle('atual', on); if (on) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current'); });
+}
+/* sumário rápido (janelinha do botão do capítulo) */
+function popSumario(abrir) {
+  const p = $('#pop-sumario'), b = $('#bt-capitulo');
+  if (abrir === undefined) abrir = p.hidden;
+  if (abrir && (!atual || !sumario.itens.length)) { if (abrir && atual) aviso(pdf ? 'Este PDF não tem sumário.' : 'Este livro não tem sumário.'); return; }
+  p.hidden = !abrir; b.setAttribute('aria-expanded', String(abrir)); b.classList.toggle('ativo', abrir);
+  if (!abrir) return;
+  popLayout(false);
+  $('#ps-filtro').value = '';
+  desenharPop();
+  if (!ehMovel()) {
+    const r = b.getBoundingClientRect(), w = p.offsetWidth;
+    p.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.left)) + 'px'; p.style.top = (r.bottom + 6) + 'px';
+  } else { p.style.left = ''; p.style.top = ''; }
+  const at = $('#ps-lista .atual'); if (at) at.scrollIntoView({ block: 'center' });
+  if (!ehMovel()) $('#ps-filtro').focus();
+}
+function desenharPop() {
+  const filtro = normalizarBusca($('#ps-filtro').value.trim());
+  const box = $('#ps-lista'); box.replaceChildren();
+  const frag = document.createDocumentFragment();
+  let n = 0;
+  sumario.itens.forEach((it, i) => {
+    if (filtro && !normalizarBusca(it.rotulo).includes(filtro)) return;
+    frag.appendChild(linhaSumario(it, i, 'ps-item')); n++;
+  });
+  if (!n) { const v = document.createElement('p'); v.className = 'vazio'; v.textContent = 'Nenhum capítulo com esse nome.'; frag.appendChild(v); }
+  box.appendChild(frag);
+  marcarAtualNoPop();
+}
+function marcarAtualNoPop() {
+  const at = sumario.atual, pAt = at >= 0 ? paginaDoItem(sumario.itens[at]) : null;
+  $('#ps-lista').querySelectorAll('.ps-item').forEach(b => {
+    const i = +b.dataset.i, on = i === at;
+    b.classList.toggle('atual', on);
+    if (on) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current');
+    const p = paginaDoItem(sumario.itens[i]);
+    b.classList.toggle('lido', !on && at >= 0 && (p && pAt ? p < pAt : i < at));
+  });
+  const it = sumario.itens[at];
+  $('#ps-onde').textContent = it ? 'Você está em: ' + it.rotulo + ($('#cap-falta').textContent ? ' · ' + $('#cap-falta').textContent : '') : '';
+}
+$('#bt-capitulo').onclick = () => popSumario();
+$('#rod-cap').addEventListener('click', () => popSumario(true));
+$('#ps-filtro').addEventListener('input', desenharPop);
+$('#ps-filtro').addEventListener('keydown', e => {
+  if (e.key === 'Enter') { const b = $('#ps-lista .ps-item'); if (b) b.click(); e.preventDefault(); }
+  else if (e.key === 'ArrowDown') { const b = $('#ps-lista .atual') || $('#ps-lista .ps-item'); if (b) b.focus(); e.preventDefault(); }
+  else if (e.key === 'Escape') { e.stopPropagation(); popSumario(false); $('#bt-capitulo').focus(); }
+  e.stopPropagation();
+});
+$('#ps-lista').addEventListener('keydown', e => {
+  const bs = [...$('#ps-lista').querySelectorAll('.ps-item')], k = bs.indexOf(document.activeElement);
+  if (e.key === 'ArrowDown' && k < bs.length - 1) { bs[k + 1].focus(); e.preventDefault(); }
+  else if (e.key === 'ArrowUp') { if (k > 0) bs[k - 1].focus(); else $('#ps-filtro').focus(); e.preventDefault(); }
+  else if (e.key === 'Escape') { popSumario(false); $('#bt-capitulo').focus(); }
+  e.stopPropagation();
+});
+
+// livros divididos em partes: os "capítulos" são o 2º nível, se não forem demais
+function nivelCapitulos() {
+  const its = sumario.itens, n1 = its.filter(x => x.nivel === 1).length, n2 = its.filter(x => x.nivel === 2).length;
+  return n2 && n1 + n2 <= 150 && n1 < 12 ? 2 : 1;
+}
+
+/* ---------------- pular de capítulo (Ctrl+→ / Ctrl+←, botões do sumário, deslizar no nome do capítulo) ---------------- */
+function irCapitulo(dir) {
+  if (!atual) return;
+  if (!sumario.itens.length) { aviso(pdf ? 'Este PDF não tem sumário.' : 'Este livro não tem sumário.'); return; }
+  const nv = nivelCapitulos();
+  const caps = sumario.itens.filter(x => x.nivel <= nv);
+  // posição atual e início de cada capítulo, na mesma medida (página; no EPUB sem páginas ainda, o arquivo do livro)
+  const usarPag = pdf || (epub && epub.locaisProntos);
+  let aqui, ini = it => (usarPag ? paginaDoItem(it) : it.indice);
+  if (pdf) aqui = paginaAtualPDF();
+  else if (usarPag) aqui = +$('#in-pagina').value || 1;
+  else { const l = epub.rend.currentLocation(); aqui = l && l.start ? l.start.index : 0; }
+  const lista = caps.map(it => ({ it, p: ini(it) })).filter(x => x.p != null).sort((a, b) => a.p - b.p);
+  if (!lista.length) return;
+  let alvo;
+  if (dir > 0) alvo = lista.find(x => x.p > aqui);
+  else {
+    const antes = lista.filter(x => x.p <= aqui);
+    const cur = antes[antes.length - 1];
+    // no meio do capítulo: volta para o começo dele; já no começo: vai para o anterior
+    alvo = cur && cur.p < aqui && !(usarPag && aqui - cur.p < 1) ? cur : antes[antes.length - 2];
+    if (!alvo && !cur) alvo = null;
+  }
+  if (!alvo) { aviso(dir > 0 ? 'Este é o último capítulo.' : 'Este é o primeiro capítulo.'); return; }
+  aviso(alvo.it.rotulo, 1400);
+  Promise.resolve(alvo.it.ir()).catch(() => {});
+}
+$('#ps-ant').onclick = () => irCapitulo(-1);
+$('#ps-prox').onclick = () => irCapitulo(1);
+$('#ps-folhear').onclick = () => { popSumario(false); folhear(); };
+// no celular: deslizar o dedo sobre o nome do capítulo (rodapé) troca de capítulo; tocar abre o sumário
+(() => {
+  const rc = $('#rod-cap'); let x0 = null, y0 = 0, deslizou = false;
+  rc.addEventListener('pointerdown', e => { x0 = e.clientX; y0 = e.clientY; deslizou = false; });
+  rc.addEventListener('pointerup', e => {
+    if (x0 == null) return;
+    const dx = e.clientX - x0, dy = e.clientY - y0; x0 = null;
+    if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.5) { deslizou = true; irCapitulo(dx < 0 ? 1 : -1); }
+  });
+  rc.addEventListener('click', e => { if (deslizou) { e.stopImmediatePropagation(); deslizou = false; } }, true);
+})();
+
+/* ---------------- folhear: o livro visto de cima, sem sair do lugar ----------------
+   PDF: miniaturas das páginas. EPUB/Word/texto: o começo do texto de cada página.
+   As páginas aparecem agrupadas por capítulo; clicar numa leva até ela (e o "Voltar" traz de volta). */
+const folha = { obs: null, fila: [], rodando: 0, docs: new Map(), gen: 0 };
+function folhear() {
+  if (!atual) return;
+  const tot = totalPaginas();
+  if (!tot) { aviso('Ainda estou calculando as páginas do livro. Tente de novo em alguns segundos.'); return; }
+  popSumario(false);
+  const gen = ++folha.gen;
+  const aqui = pdf ? paginaAtualPDF() : (+$('#in-pagina').value || 1);
+  const nv = nivelCapitulos();
+  const caps = sumario.itens.filter(x => x.nivel <= nv).map(it => ({ it, p: paginaDoItem(it) })).filter(x => x.p).sort((a, b) => a.p - b.p);
+  // seletor de capítulo no topo (rola a grade até ele)
+  const sel = document.createElement('select'); sel.className = 'sel'; sel.setAttribute('aria-label', 'Ir para o capítulo');
+  sel.append(new Option('Ir para o capítulo…', ''), ...caps.map(c => new Option(c.it.rotulo + ' · pág. ' + c.p, String(c.p))));
+  const ondeEstou = document.createElement('button'); ondeEstou.className = 'bt'; ondeEstou.textContent = 'Onde estou (pág. ' + aqui + ')';
+  const corpo = abrirTela('Folhear · ' + semExt(atual.name), [sel, ondeEstou]);
+  corpo.classList.add('folhear-corpo');
+  const grade = document.createDocumentFragment();
+  let ci = -1, bloco = null;
+  const novoBloco = titulo => {
+    const sec = document.createElement('section'); sec.className = 'fo-cap';
+    if (titulo) { const h = document.createElement('h3'); h.textContent = titulo; sec.appendChild(h); }
+    const g = document.createElement('div'); g.className = 'fo-grade'; sec.appendChild(g);
+    grade.appendChild(sec); return g;
+  };
+  bloco = novoBloco(caps.length && caps[0].p > 1 ? 'Começo' : '');
+  for (let n = 1; n <= tot; n++) {
+    while (ci + 1 < caps.length && caps[ci + 1].p <= n) { ci++; if (caps[ci].p === n) bloco = novoBloco(caps[ci].it.rotulo); }
+    const c = document.createElement('button');
+    c.className = 'fo-pag' + (pdf ? ' fo-pdf' : '') + (n === aqui ? ' atual' : '');
+    c.dataset.n = n; c.title = 'Ir para a página ' + n;
+    c.innerHTML = '<span class="fo-mini"></span><span class="fo-num"></span>';
+    c.lastChild.textContent = n === aqui ? n + ' · você está aqui' : n;
+    if (pdf && pdf.tamanhos[n - 1]) c.firstChild.style.aspectRatio = pdf.tamanhos[n - 1][0] + ' / ' + pdf.tamanhos[n - 1][1];
+    bloco.appendChild(c);
+  }
+  corpo.appendChild(grade);
+  // desenha só o que aparece na tela
+  if (folha.obs) folha.obs.disconnect();
+  folha.fila = [];
+  folha.obs = new IntersectionObserver(ents => {
+    for (const en of ents) if (en.isIntersecting && !en.target.dataset.feito) { en.target.dataset.feito = '1'; folha.fila.push(en.target); }
+    tocarFilaFolha(gen);
+  }, { root: corpo, rootMargin: '400px 0px' });
+  corpo.querySelectorAll('.fo-pag').forEach(c => folha.obs.observe(c));
+  corpo.onclick = e => {
+    const c = e.target.closest('.fo-pag'); if (!c) return;
+    const n = +c.dataset.n;
+    fecharTela();
+    if (n === aqui) return;
+    if (pdf) historicoLinks.push({ tipo: 'pdf', pagina: aqui, topo: $('#pdf-scroll').scrollTop, escala: pdf.escala });
+    else { const l = epub.rend.currentLocation(); if (l && l.start) historicoLinks.push({ tipo: 'epub', cfi: l.start.cfi, pag: String(aqui) }); }
+    if (historicoLinks.length > 50) historicoLinks.shift();
+    atualizarVoltar();
+    irPagina(n);
+  };
+  const centrar = n => { const c = corpo.querySelector(`.fo-pag[data-n="${n}"]`); if (c) c.scrollIntoView({ block: 'center' }); };
+  sel.onchange = () => { if (sel.value) { const c = corpo.querySelector(`.fo-pag[data-n="${sel.value}"]`); if (c) c.closest('.fo-cap').scrollIntoView({ block: 'start' }); } };
+  ondeEstou.onclick = () => centrar(aqui);
+  requestAnimationFrame(() => centrar(aqui));
+}
+function tocarFilaFolha(gen) {
+  while (folha.rodando < 3 && folha.fila.length) {
+    const c = folha.fila.shift();
+    if (!c.isConnected || gen !== folha.gen) continue;
+    folha.rodando++;
+    desenharFolha(c, +c.dataset.n).catch(() => {}).finally(() => { folha.rodando--; if (gen === folha.gen) tocarFilaFolha(gen); });
+  }
+}
+async function desenharFolha(c, n) {
+  const mini = c.firstChild;
+  if (pdf) {
+    const meu = pdf;
+    const page = await meu.doc.getPage(n);
+    if (pdf !== meu || !c.isConnected) return;
+    const v1 = page.getViewport({ scale: 1 }), larg = 150 * Math.min(2, devicePixelRatio || 1);
+    const vp = page.getViewport({ scale: larg / v1.width });
+    const cv = document.createElement('canvas'); cv.width = Math.round(vp.width); cv.height = Math.round(vp.height);
+    await page.render({ canvasContext: cv.getContext('2d'), viewport: vp, background: '#ffffff' }).promise;
+    if (c.isConnected) mini.replaceChildren(cv);
+    return;
+  }
+  if (!epub || !epub.locaisProntos) return;
+  const t = await textoDaPaginaEPUB(n);
+  if (c.isConnected) mini.textContent = t || '…';
+}
+// o começo do texto de uma página do EPUB (posição calculada pelo epub.js)
+async function textoDaPaginaEPUB(n) {
+  const cfi = epub.book.locations._locations[n - 1]; if (!cfi) return '';
+  const c = new ePub.CFI(cfi);
+  const sec = epub.book.spine.get(c.spinePos); if (!sec) return '';
+  let doc = folha.docs.get(sec.index);
+  if (!doc) {
+    // carrega uma cópia do capítulo só para ler o texto (não mexe no que está na tela)
+    const html = await epub.book.load(sec.url);
+    doc = typeof html === 'string' ? new DOMParser().parseFromString(html, 'application/xhtml+xml') : html;
+    if (folha.docs.size > 30) folha.docs.clear();
+    folha.docs.set(sec.index, doc);
+  }
+  let r = null; try { r = c.toRange(doc); } catch (e) {}
+  const corpo = doc.body || doc.documentElement;
+  const w = doc.createTreeWalker(corpo, NodeFilter.SHOW_TEXT);
+  let txt = '', no = null, off = 0;
+  if (r && r.startContainer) {
+    if (r.startContainer.nodeType === 3) { no = r.startContainer; off = r.startOffset; }
+    else { const el = r.startContainer.childNodes[r.startOffset] || r.startContainer; w.currentNode = el; no = el.nodeType === 3 ? el : w.nextNode(); }
+  } else no = w.nextNode();
+  if (no) { w.currentNode = no; txt = no.nodeValue.slice(off); }
+  while (txt.length < 420) { const p = w.nextNode(); if (!p) break; if (p.parentNode && /^(script|style)$/i.test(p.parentNode.nodeName)) continue; txt += ' ' + p.nodeValue; }
+  return txt.replace(/\s+/g, ' ').trim().slice(0, 400);
+}
+
+
+/* ---------------- dois livros lado a lado ----------------
+   O segundo livro abre à direita só para leitura (sem marcações): serve para comparar tradução e original,
+   acompanhar um livro de apoio etc. Pode acompanhar o principal pelo capítulo ou pela porcentagem. */
+const lado = { aberto: false, id: null, tipo: null, book: null, rend: null, doc: null, toc: [], fonte: 100, gen: 0, obs: null };
+function escolherLado() {
+  if (!atual) return;
+  if (innerWidth < 900) { aviso('A janela está estreita demais para dois livros.'); return; }
+  const campo = document.createElement('input'); campo.type = 'search'; campo.className = 'tela-busca'; campo.placeholder = 'Procurar na biblioteca'; campo.setAttribute('aria-label', 'Procurar livro');
+  const corpo = abrirTela('Abrir ao lado', [campo]);
+  const livros = Object.values(dados.livros).filter(r => !r.apagado && r.id !== atual.id).sort((a, b) => (b.ultima || 0) - (a.ultima || 0));
+  const lista = document.createElement('div'); lista.className = 'lado-lista'; corpo.appendChild(lista);
+  const desenhar = () => {
+    const q = normalizarBusca(campo.value.trim());
+    lista.replaceChildren();
+    const vis = livros.filter(r => !q || normalizarBusca(semExt(r.nome) + ' ' + ((r.ficha && r.ficha.autor) || '')).includes(q));
+    if (!vis.length) { lista.innerHTML = '<p class="vazio">Nenhum livro encontrado. Abra o livro uma vez pela Biblioteca para ele aparecer aqui.</p>'; return; }
+    for (const r of vis.slice(0, 300)) {
+      const b = document.createElement('button'); b.className = 'lado-item';
+      b.innerHTML = '<span class="li-tit"></span><span class="li-info"></span>';
+      b.firstChild.textContent = semExt(r.nome);
+      b.lastChild.textContent = String(r.tipo || '').toUpperCase() + (r.progresso ? ' · ' + Math.round(r.progresso * 100) + '% lido' : '') + (!dados.caminhos[r.id] ? ' · só na nuvem' : '');
+      b.disabled = !dados.caminhos[r.id];
+      b.onclick = () => { fecharTela(); abrirLado(r.id); };
+      lista.appendChild(b);
+    }
+  };
+  campo.oninput = desenhar; desenhar();
+  setTimeout(() => campo.focus(), 50);
+}
+async function abrirLado(id) {
+  const r = dados.livros[id], caminho = dados.caminhos[id];
+  if (!r || !caminho) return;
+  const gen = ++lado.gen;
+  const f = await API.abrirCaminho(caminho).catch(() => null);
+  if (gen !== lado.gen) return;
+  if (!f || f.erro) { aviso('Não encontrei o arquivo desse livro.'); return; }
+  limparLado();
+  const tipo = tipoDe(f.name);
+  lado.aberto = true; lado.id = id; lado.tipo = tipo === 'pdf' ? 'pdf' : 'epub';
+  lado.fonte = dados.prefs.ladoFonte || 100;
+  $('#lado').hidden = false; document.body.classList.add('com-lado');
+  $('#lado-tit').textContent = semExt(f.name); $('#lado-tit').title = f.name;
+  $('#lado-sync').value = dados.prefs.ladoSync || '';
+  $('#lado-rod').textContent = 'Abrindo…';
+  if (epub) try { epub.rend.resize(); } catch (e) {}
+  try {
+    if (lado.tipo === 'pdf') await abrirLadoPDF(f, gen);
+    else {
+      await usar('epub');
+      const buf = tipo === 'epub' ? u8ParaBuffer(f.data) : (tipo === 'docx' || tipo === 'doc') ? await wordParaEPUB(tipo, f.data, semExt(f.name)) : await textoParaEPUB(tipo, f.data, semExt(f.name));
+      if (gen !== lado.gen) return;
+      await abrirLadoEPUB(buf, gen);
+    }
+  } catch (e) { console.error(e); if (gen === lado.gen) { aviso('Não consegui abrir esse livro ao lado.'); fecharLado(); } return; }
+  if (gen === lado.gen) acompanharLado(true);
+}
+async function abrirLadoEPUB(buf, gen) {
+  $('#lado-epub').hidden = false; $('#lado-pdf').hidden = true;
+  const book = ePub(buf);
+  const rend = book.renderTo('lado-epub', { width: '100%', height: '100%', flow: 'paginated', spread: 'none', allowScriptedContent: false });
+  lado.book = book; lado.rend = rend;
+  rend.themes.default({ 'img, svg, image': { 'max-width': '100% !important', 'max-height': '85vh !important' } });
+  rend.hooks.content.register(c => { fonteNoDoc(c.document); temaNoDoc(c.document); layoutNoDoc(c.document); });
+  rend.themes.fontSize(lado.fonte + '%');
+  rend.on('relocated', l => rodapeLado(l));
+  rend.on('keyup', e => { if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.key === 'ArrowRight' ? rend.next() : rend.prev(); } });
+  lado.ro = new ResizeObserver(() => { clearTimeout(lado.tRes); lado.tRes = setTimeout(() => { if (lado.rend === rend) try { rend.resize(); } catch (e) {} }, 120); });
+  lado.ro.observe($('#lado-epub'));
+  const r = dados.livros[lado.id];
+  await rend.display(r && r.pos && r.pos.cfi ? r.pos.cfi : undefined).catch(() => rend.display());
+  if (gen !== lado.gen) return;
+  const nav = await book.loaded.navigation.catch(() => null);
+  const itens = [];
+  const andar = (l, nivel) => (l || []).forEach(it => { const rot = (it.label || '').replace(/\s+/g, ' ').trim(); if (rot) itens.push({ rotulo: rot, nivel, href: it.href }); if (it.subitems) andar(it.subitems, nivel + 1); });
+  andar(nav && nav.toc, 1);
+  lado.toc = itens; preencherCapLado();
+  book.ready.then(() => book.locations.generate(1300)).then(() => { if (lado.book === book) { lado.locais = true; const l = rend.currentLocation(); if (l && l.start) rodapeLado(l); } }).catch(() => {});
+}
+async function abrirLadoPDF(f, gen) {
+  await usar('pdf');
+  const doc = await abrirDocPDF(f.data.slice());
+  if (gen !== lado.gen) { doc.destroy(); return; }
+  lado.doc = doc;
+  $('#lado-epub').hidden = true; const box = $('#lado-pdf'); box.hidden = false; box.replaceChildren();
+  const p1 = await doc.getPage(1), v1 = p1.getViewport({ scale: 1 });
+  for (let n = 1; n <= doc.numPages; n++) {
+    const d = document.createElement('div'); d.className = 'lado-pag'; d.dataset.n = n;
+    d.style.aspectRatio = v1.width + ' / ' + v1.height;
+    box.appendChild(d);
+  }
+  lado.obs = new IntersectionObserver(ents => ents.forEach(en => { if (en.isIntersecting && !en.target.dataset.feito) { en.target.dataset.feito = '1'; desenharPagLado(en.target, gen); } }), { root: box, rootMargin: '600px 0px' });
+  box.querySelectorAll('.lado-pag').forEach(d => lado.obs.observe(d));
+  box.onscroll = () => { clearTimeout(lado.tRol); lado.tRol = setTimeout(() => rodapeLado(), 120); };
+  const out = await doc.getOutline().catch(() => null);
+  const itens = [];
+  const andar = async (l, nivel) => { for (const it of l || []) { let pg = null; try { let d = it.dest; if (typeof d === 'string') d = await doc.getDestination(d); if (Array.isArray(d)) pg = (typeof d[0] === 'object' ? await doc.getPageIndex(d[0]) : d[0]) + 1; } catch (e) {} const rot = String(it.title || '').replace(/\s+/g, ' ').trim(); if (rot && pg) itens.push({ rotulo: rot, nivel, pagina: pg }); if (it.items && nivel < 3) await andar(it.items, nivel + 1); } };
+  await andar(out, 1);
+  if (gen !== lado.gen) return;
+  lado.toc = itens; preencherCapLado();
+  const r = dados.livros[lado.id];
+  if (r && r.pos && r.pos.pagina > 1) irPagLado(r.pos.pagina);
+  rodapeLado();
+}
+async function desenharPagLado(d, gen) {
+  const n = +d.dataset.n, page = await lado.doc.getPage(n);
+  if (gen !== lado.gen || !d.isConnected) return;
+  const v1 = page.getViewport({ scale: 1 }), k = Math.min(2, devicePixelRatio || 1);
+  const vp = page.getViewport({ scale: d.clientWidth * k / v1.width });
+  const cv = document.createElement('canvas'); cv.width = Math.round(vp.width); cv.height = Math.round(vp.height);
+  await page.render({ canvasContext: cv.getContext('2d'), viewport: vp, background: '#ffffff' }).promise;
+  if (d.isConnected) d.replaceChildren(cv);
+}
+function pagLadoPDF() {
+  const box = $('#lado-pdf'), lim = box.scrollTop + box.clientHeight * 0.35;
+  let n = 1; for (const d of box.children) { if (d.offsetTop <= lim) n = +d.dataset.n; else break; }
+  return n;
+}
+function irPagLado(n) { const d = $('#lado-pdf').querySelector(`.lado-pag[data-n="${n}"]`); if (d) $('#lado-pdf').scrollTo({ top: d.offsetTop - 8 }); }
+function preencherCapLado() {
+  const s = $('#lado-cap'); s.replaceChildren(new Option(lado.toc.length ? 'Capítulos…' : 'Sem sumário', ''));
+  lado.toc.forEach((it, i) => s.appendChild(new Option(' '.repeat(Math.min(2, it.nivel - 1)) + it.rotulo, String(i))));
+  s.disabled = !lado.toc.length;
+}
+function capAtualLado() {
+  if (!lado.toc.length) return -1;
+  if (lado.tipo === 'pdf') { const n = pagLadoPDF(); let r = -1; lado.toc.forEach((it, i) => { if (it.pagina <= n) r = i; }); return r; }
+  const l = lado.rend && lado.rend.currentLocation(); if (!l || !l.start) return -1;
+  let r = -1;
+  lado.toc.forEach((it, i) => { try { const sec = lado.book.spine.get(String(it.href).split('#')[0]); if (sec && sec.index <= l.start.index && (r < 0 || sec.index > lado.book.spine.get(String(lado.toc[r].href).split('#')[0]).index)) r = i; } catch (e) {} });
+  return r;
+}
+function rodapeLado(l) {
+  if (!lado.aberto) return;
+  let txt = '';
+  if (lado.tipo === 'pdf') { const n = pagLadoPDF(); txt = `pág. ${n} de ${lado.doc.numPages}`; }
+  else {
+    l = l || (lado.rend && lado.rend.currentLocation());
+    if (l && l.start && lado.locais) { const pct = lado.book.locations.percentageFromCfi(l.start.cfi); txt = `pág. ${lado.book.locations.locationFromCfi(l.start.cfi) + 1} de ${lado.book.locations.length()} · ${Math.round(pct * 100)}%`; }
+  }
+  const i = capAtualLado();
+  $('#lado-rod').textContent = [i >= 0 ? lado.toc[i].rotulo : '', txt].filter(Boolean).join(' · ');
+  if (document.activeElement !== $('#lado-cap')) $('#lado-cap').value = i >= 0 ? String(i) : '';
+}
+// o livro ao lado acompanha o principal (capítulo de mesmo número, ou mesma porcentagem)
+function acompanharLado(forcar) {
+  if (!lado.aberto || !reg) return;
+  const modo = $('#lado-sync').value; if (!modo) return;
+  if (modo === 'cap') {
+    if (sumario.atual < 0 || !lado.toc.length) return;
+    // posição do capítulo entre os itens do mesmo nível (capítulo 3 → capítulo 3)
+    const it = sumario.itens[sumario.atual];
+    const mesmos = sumario.itens.filter(x => x.nivel === it.nivel), k = mesmos.indexOf(it);
+    const doLado = lado.toc.filter(x => x.nivel === it.nivel);
+    const alvo = doLado[Math.min(k, doLado.length - 1)] || lado.toc[Math.min(sumario.atual, lado.toc.length - 1)];
+    const chave = 'cap:' + lado.toc.indexOf(alvo);
+    if (!forcar && lado.ultimaSync === chave) return;
+    lado.ultimaSync = chave;
+    irCapLado(lado.toc.indexOf(alvo));
+  } else {
+    const p = reg.progresso || 0, chave = 'pct:' + Math.round(p * 200);
+    if (!forcar && lado.ultimaSync === chave) return;
+    lado.ultimaSync = chave;
+    if (lado.tipo === 'pdf') irPagLado(Math.round(p * (lado.doc.numPages - 1)) + 1);
+    else if (lado.locais) { const cfi = lado.book.locations.cfiFromPercentage(p); if (cfi) lado.rend.display(cfi); }
+  }
+}
+function irCapLado(i) {
+  const it = lado.toc[i]; if (!it) return;
+  if (lado.tipo === 'pdf') irPagLado(it.pagina); else lado.rend.display(it.href).catch(() => {});
+}
+function ladoTema() { if (lado.rend) lado.rend.getContents().forEach(c => temaNoDoc(c.document)); }
+function limparLado() {
+  if (lado.obs) { lado.obs.disconnect(); lado.obs = null; }
+  if (lado.ro) { lado.ro.disconnect(); lado.ro = null; }
+  if (lado.book) { try { lado.book.destroy(); } catch (e) {} }
+  if (lado.doc) { try { lado.doc.destroy(); } catch (e) {} }
+  Object.assign(lado, { book: null, rend: null, doc: null, toc: [], locais: false, ultimaSync: '' });
+  $('#lado-epub').replaceChildren(); $('#lado-pdf').replaceChildren(); $('#lado-pdf').onscroll = null;
+}
+function fecharLado() {
+  if (!lado.aberto) return;
+  lado.gen++; limparLado(); lado.aberto = false; lado.id = null;
+  $('#lado').hidden = true; document.body.classList.remove('com-lado');
+  if (epub) setTimeout(() => { try { epub.rend.resize(); } catch (e) {} }, 50);
+}
+$('#lado-fechar').onclick = fecharLado;
+$('#lado-trocar').onclick = escolherLado;
+$('#lado-prox').onclick = () => { if (lado.tipo === 'pdf') irPagLado(pagLadoPDF() + 1); else if (lado.rend) lado.rend.next(); };
+$('#lado-ant').onclick = () => { if (lado.tipo === 'pdf') irPagLado(pagLadoPDF() - 1); else if (lado.rend) lado.rend.prev(); };
+$('#lado-cap').onchange = e => { if (e.target.value !== '') irCapLado(+e.target.value); e.target.blur(); };
+$('#lado-sync').onchange = e => { dados.prefs.ladoSync = e.target.value; gravar(); lado.ultimaSync = ''; acompanharLado(true); e.target.blur(); };
+const fonteLado = d => {
+  if (lado.tipo === 'pdf') return;
+  lado.fonte = Math.max(60, Math.min(250, lado.fonte + d * 10)); dados.prefs.ladoFonte = lado.fonte; gravar();
+  if (lado.rend) lado.rend.themes.fontSize(lado.fonte + '%');
+};
+$('#lado-mais').onclick = () => fonteLado(1);
+$('#lado-menos').onclick = () => fonteLado(-1);

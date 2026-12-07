@@ -31,6 +31,7 @@
   </div>
   <div id="titulo-doc" class="titulo"></div>
   <div class="grupo" id="controles-leitura" hidden>
+    <button id="bt-capitulo" class="bt bt-capitulo" title="Capítulos: veja onde você está e pule para outro (S)" aria-label="Capítulos" aria-haspopup="dialog" aria-expanded="false" hidden><svg viewBox="0 0 24 24"><path d="M4 6h2M9 6h11M4 12h2M9 12h11M4 18h2M9 18h11"/></svg><span class="cap-txt"><span id="cap-nome"></span><small id="cap-falta"></small></span></button>
     <button id="bt-ant" class="bt ic" title="Página anterior (←)"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
     <div id="pos" class="pos">
       <label class="pos-item" title="Porcentagem lida. Digite um número e aperte Enter para ir até ele."><input id="in-pct" type="text" inputmode="decimal" aria-label="Porcentagem lida"><span>%</span></label>
@@ -131,6 +132,27 @@
     <div id="rod-resta" class="rod-resta" hidden></div>
     <div id="progresso" aria-label="Andamento da leitura: clique ou arraste para ir a outro ponto"><div class="trilho"><div id="progresso-barra"></div></div><div id="progresso-dica" class="progresso-dica" hidden></div></div>
   </div>
+  <section id="lado" class="lado" hidden aria-label="Livro ao lado">
+    <div class="lado-barra">
+      <b id="lado-tit" class="lado-tit"></b>
+      <select id="lado-cap" class="sel" aria-label="Capítulo do livro ao lado"></select>
+      <select id="lado-sync" class="sel" title="Fazer o livro ao lado acompanhar o principal" aria-label="Acompanhar">
+        <option value="">Não acompanhar</option><option value="cap">Acompanhar o capítulo</option><option value="pct">Acompanhar a porcentagem</option>
+      </select>
+      <span class="lado-esp"></span>
+      <button id="lado-menos" class="bt ic mini" title="Letra menor" aria-label="Letra menor"><b>A−</b></button>
+      <button id="lado-mais" class="bt ic mini" title="Letra maior" aria-label="Letra maior"><b>A+</b></button>
+      <button id="lado-trocar" class="bt ic mini" title="Trocar o livro ao lado" aria-label="Trocar o livro ao lado"><svg viewBox="0 0 24 24"><path d="M4 8h13l-3-3M20 16H7l3 3"/></svg></button>
+      <button id="lado-fechar" class="bt ic mini" title="Fechar o livro ao lado" aria-label="Fechar o livro ao lado"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    <div id="lado-corpo" class="lado-corpo">
+      <button id="lado-ant" class="epub-nav esq" title="Página anterior do livro ao lado" aria-label="Página anterior"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <div id="lado-epub" class="lado-epub"></div>
+      <div id="lado-pdf" class="lado-pdf" hidden></div>
+      <button id="lado-prox" class="epub-nav dir" title="Próxima página do livro ao lado" aria-label="Próxima página"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+    </div>
+    <div id="lado-rod" class="lado-rod"></div>
+  </section>
   <aside id="painel" hidden>
     <div class="abas">
       <button class="aba ativa" data-aba="notas">Anotações <span id="qtd-notas"></span></button>
@@ -168,6 +190,17 @@
   <button id="bt-sel-mais" class="bt mini ic" title="Definir, traduzir, ouvir" aria-label="Mais"><svg viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="18.5" cy="12" r="1.3" fill="currentColor"/></svg></button>
 </div>
 <div id="previa" class="previa" hidden></div>
+<div id="pop-sumario" class="pop-sumario" role="dialog" aria-label="Capítulos" hidden>
+  <div class="ps-topo"><b>Capítulos</b><span id="ps-onde" class="ps-onde"></span></div>
+  <div class="ps-acoes">
+    <button id="ps-ant" class="bt mini" title="Capítulo anterior (Ctrl+←)">‹ Anterior</button>
+    <button id="ps-prox" class="bt mini" title="Próximo capítulo (Ctrl+→)">Próximo ›</button>
+    <span class="lado-esp"></span>
+    <button id="ps-folhear" class="bt mini" title="Ver as páginas do livro de cima, sem perder o lugar (F)">Folhear páginas</button>
+  </div>
+  <input id="ps-filtro" type="search" placeholder="Procurar capítulo…" aria-label="Procurar capítulo" autocomplete="off" spellcheck="false">
+  <div id="ps-lista" class="ps-lista" role="list"></div>
+</div>
 <div id="pop-layout" class="pop-layout" role="dialog" aria-label="Layout do texto" hidden>
   <div class="pl-tit">Margens</div>
   <div class="segm" data-chave="margem"><button data-v="0">Nenhuma</button><button data-v="1">Pequena</button><button data-v="2">Média</button><button data-v="3">Grande</button></div>
